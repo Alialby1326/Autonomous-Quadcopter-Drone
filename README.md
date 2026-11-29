@@ -66,10 +66,12 @@ passthrough.
 The firmware emits one line per sample on USART1 at **460800 baud**:
 
 ```
-I,<t_us>,<ax>,<ay>,<az>,<gx>,<gy>,<gz>,<mx>,<my>,<mz>,<flags>,<exec_us>
+I,<t_us>,<roll>,<pitch>,<yaw>,<u_roll>,<u_pitch>,<u_yaw>,<ax>,<ay>,<az>,<gx>,<gy>,<gz>,<mx>,<my>,<mz>,<flags>,<exec_us>
 ```
 
-Units are m/s², deg/s and µT; `t_us` is microseconds from the free-running TIM5
+`roll`/`pitch`/`yaw` are the on-board attitude estimate in degrees and `u_roll`/`u_pitch`/`u_yaw`
+the PID outputs fed to the mixer (0 while the controller is idled). Older 13- and 12-field logs
+still replay. The sensor units are m/s², deg/s and µT; `t_us` is microseconds from the free-running TIM5
 counter. `flags` reports health — IMU bus (SPI) failure, stale or saturated magnetometer,
 loop overrun, uncalibrated gyro — so a frozen sensor is visible in the stream
 instead of looking like steady level flight. `exec_us` is how long the previous
@@ -121,9 +123,10 @@ in `data/telemetry/`, then `data/timing/`.
 - `tests/test_attitude.py` — pins every estimator's roll/pitch sign convention
 - `tests/test_wire_contract.py` — fails if the C and Python copies of the
   wire format drift apart
-- `tests/test_firmware_math.py` — compiles the firmware's estimator, PID and
-  mixer (`attitude.c`, `pid.c`, `mixer.c`) on the host and checks them against
-  the Python estimator and the frame's sign conventions
+- `tests/test_firmware_math.py` — compiles the firmware's estimators, PID and
+  mixer (`attitude.c`, `pid.c`, `mixer.c`) on the host, runs every C estimator
+  sample for sample against its Python twin, and checks the frame's sign
+  conventions
 
 ## Frames
 

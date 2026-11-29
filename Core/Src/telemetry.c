@@ -167,19 +167,25 @@ uint8_t Telemetry_Print(const char *text)
 	return Telemetry_Write((const uint8_t *)text, (uint16_t)strlen(text));
 }
 
-uint8_t Telemetry_SendImu(uint32_t t_us, const MPU9250_Data *imu, uint8_t extra_flags,
-                          uint32_t exec_us)
+uint8_t Telemetry_SendImu(uint32_t t_us, const TelemetryControl *ctl,
+                          const MPU9250_Data *imu, uint8_t extra_flags, uint32_t exec_us)
 {
-	char line[160];
+	static const TelemetryControl no_control = {0};
+	char line[224];
 	int n;
 
 	if (imu == NULL) {
 		return 0u;
 	}
+	if (ctl == NULL) {
+		ctl = &no_control;
+	}
 
 	n = snprintf(line, sizeof(line),
-	             "I,%lu,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.3f,%.3f,%.3f,%u,%lu\n",
+	             "I,%lu,%.2f,%.2f,%.2f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.3f,%.3f,%.3f,%u,%lu\n",
 	             (unsigned long)t_us,
+	             (double)ctl->roll_deg, (double)ctl->pitch_deg, (double)ctl->yaw_deg,
+	             (double)ctl->u_roll, (double)ctl->u_pitch, (double)ctl->u_yaw,
 	             (double)imu->ax, (double)imu->ay, (double)imu->az,
 	             (double)imu->gx, (double)imu->gy, (double)imu->gz,
 	             (double)imu->mx, (double)imu->my, (double)imu->mz,

@@ -36,14 +36,14 @@ subgraph group_fw["STM32F401 Firmware · 84 MHz · the only flight-critical path
   subgraph group_loop["100 Hz control loop · main.c"]
     direction TB
     node_flight_loop["Scheduler<br/>signed-diff timing, overrun flag"]
-    node_est_c["Attitude estimator<br/>accel tilt + mag yaw<br/>[attitude.c]"]
+    node_est_c["Attitude estimator<br/>complementary filter τ 0.5 s<br/>(C ports of all host estimators)<br/>[attitude.c]"]
     node_pid["PID: roll/pitch level, yaw rate 0<br/>quad-X mixer<br/>[pid.c, mixer.c]"]
   end
 
   node_timebase["µs Timebase · TIM5 1 MHz<br/>[timebase.c]"]
   node_imu_driver["IMU driver<br/>gyro cal · mag axis remap<br/>[imu.c]"]
   node_spi["SPI2 · mode 3<br/>≤1 MHz regs, 5.25 MHz data reads<br/>PB13–15, CS PB12 [imu.c]"]
-  node_motors["Motors · TIM3 · 4 ch ESC PWM<br/>1000–2000 µs @ 400 Hz<br/>PA6 / PA7 / PB0 / PB1 [motors.c]"]
+  node_motors["Motors · TIM3 · 4 ch PWM @ 400 Hz<br/>ESC 1000–2000 µs, or LED 0–100% duty<br/>PA6 / PA7 / PB0 / PB1 [motors.c]"]
   node_telemetry["Telemetry ring buffer [telemetry.c]"]
   node_uart["USART1 TX · DMA2 Stream 7<br/>PA9 · 460800 baud [telemetry.c]"]
 end
@@ -78,7 +78,7 @@ node_test_wire["test_wire_contract.py · test_firmware_math.py<br/>C ↔ Python 
 node_flash["Flash · cmake --build build --target flash<br/>STM32_Programmer_CLI.exe on Windows<br/>write · verify · reset [CMakeLists.txt]"]
 
 %% ───────────────────────── The seam ─────────────────────────
-node_link{{"USART1 → CP210x USB-UART · 460800 baud<br/>I,t_us,ax,ay,az,gx,gy,gz,mx,my,mz,flags,exec_us<br/>m/s² · deg/s · µT<br/>WSL: usbipd attach (can drop bytes)"}}
+node_link{{"USART1 → CP210x USB-UART · 460800 baud<br/>I,t_us,roll,pitch,yaw,u_roll,u_pitch,u_yaw,<br/>ax,ay,az,gx,gy,gz,mx,my,mz,flags,exec_us<br/>deg · torque cmd · m/s² · deg/s · µT<br/>WSL: usbipd attach (can drop bytes)"}}
 
 %% ─── Layout-only (invisible) links ───
 node_recorder ~~~ node_src_serial
@@ -113,8 +113,8 @@ node_timebase -->|"Timebase_Micros() → t_us"| node_flight_loop
 node_flight_loop -->|"Telemetry_SendImu (memcpy)"| node_telemetry
 node_telemetry -->|"Telemetry_Service drains"| node_uart
 node_uart --> node_link
-node_flight_loop -->|"Motors_Init at boot<br/>(idle 1000 µs)"| node_motors
-node_motors --> node_leds
+node_flight_loop -->|"Motors_Init at boot<br/>(LED scaling while BENCH_LED_OUTPUT)"| node_motors
+node_motors -->|"LED scaling: dark at 0"| node_leds
 
 %% ─── Closed loop (bench: no arming yet, BENCH_LED_OUTPUT) ───
 node_flight_loop -->|"accel · mag"| node_est_c

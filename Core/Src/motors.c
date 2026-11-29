@@ -6,24 +6,29 @@
 
 #include "motors.h"
 
+#include <math.h>
+
 /* 1 MHz tick, so compare values are pulse widths in microseconds. */
 #define MOTOR_TICK_HZ     1000000u
 #define MOTOR_PERIOD_US   2500u      /* 400 Hz */
+#define MOTOR_LED_GAMMA   2.2f       /* perceived brightness ~ duty^(1/2.2) */
 
 static TIM_HandleTypeDef htim3;
 static uint8_t motors_ready;
+static MotorSignal motor_signal;
 
 static const uint32_t motor_channel[MOTOR_COUNT] = {
 	TIM_CHANNEL_1, TIM_CHANNEL_2, TIM_CHANNEL_3, TIM_CHANNEL_4,
 };
 
-HAL_StatusTypeDef Motors_Init(void)
+HAL_StatusTypeDef Motors_Init(MotorSignal signal)
 {
 	GPIO_InitTypeDef gpio = {0};
 	TIM_OC_InitTypeDef oc = {0};
 	uint32_t timer_clock;
 
 	motors_ready = 0u;
+	motor_signal = signal;
 
 	/* TIM3 is on APB1, like TIM5 in timebase.c: the timer clock is twice
 	 * PCLK1 whenever the APB1 prescaler is not 1 (84 MHz here). */
@@ -62,7 +67,7 @@ HAL_StatusTypeDef Motors_Init(void)
 	}
 
 	oc.OCMode = TIM_OCMODE_PWM1;
-	oc.Pulse = MOTOR_PULSE_MIN_US;
+	oc.Pulse = (signal == MOTOR_SIGNAL_LED) ? 0u : MOTOR_PULSE_MIN_US;
 	oc.OCPolarity = TIM_OCPOLARITY_HIGH;
 	oc.OCFastMode = TIM_OCFAST_DISABLE;
 	for (uint32_t i = 0u; i < MOTOR_COUNT; i++) {
@@ -94,8 +99,16 @@ void Motors_SetThrottle(Motor motor, float throttle)
 		throttle = 1.0f;
 	}
 
-	pulse = MOTOR_PULSE_MIN_US
-	      + (uint32_t)(throttle * (float)(MOTOR_PULSE_MAX_US - MOTOR_PULSE_MIN_US) + 0.5f);
+	if (motor_signal == MOTOR_SIGNAL_LED) {
+		/* Whole period: 0 is dark, 1 holds the pin high. The eye responds
+		 * to an LED roughly as duty^(1/2.2), so linear duty crowds every
+		 * change near full brightness into an invisible sliver; raising
+		 * throttle to the gamma makes equal throttle steps look equal. */
+		pulse = (uint32_t)(powf(throttle, MOTOR_LED_GAMMA) * (float)MOTOR_PERIOD_US + 0.5f);
+	} else {
+		pulse = MOTOR_PULSE_MIN_US
+		      + (uint32_t)(throttle * (float)(MOTOR_PULSE_MAX_US - MOTOR_PULSE_MIN_US) + 0.5f);
+	}
 	__HAL_TIM_SET_COMPARE(&htim3, motor_channel[motor], pulse);
 }
 

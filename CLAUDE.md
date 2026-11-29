@@ -85,17 +85,22 @@ CV) so the aircraft stays controllable if the Pi hangs or is absent.
 adds, removes or moves a peripheral, pin, DMA stream, module or data path, update the diagram
 in the same change, and mark what's implemented as solid and what's planned as dashed.
 
-The loop in `main.c` runs a basic version of all of it: `attitude.c` (accel tilt + mag yaw,
-the C port of `AccelTilt_MagYaw`; no gyro fusion yet) → `pid.c` (roll/pitch hold level with
+The loop in `main.c` runs a basic version of all of it: `attitude.c` (the complementary
+filter, τ 0.5 s, reset on an IMU error) → `pid.c` (roll/pitch hold level with
 the gyro as the D term; yaw holds zero *rate*, not a heading, since the mag is uncalibrated)
 → `mixer.c` (quad-X; motor numbering and prop spin directions are defined in `mixer.h`) →
-`motors.c`. Gains are untuned placeholders. The intended estimator upgrade is the
-complementary filter prototyped host-side as `Complementary` in `droneviz/attitude.py`.
+`motors.c`. Gains are untuned placeholders. `attitude.c` holds a C port of every host
+estimator (`AccelTilt`, `AccelTilt_MagYaw`, `Smoothed` as `AttitudeLowPass`, `Complementary`),
+so the flying one can be swapped; its inputs are its own `AttitudeSensors` struct, because
+`imu.h` pulls in the HAL.
 
 `attitude.c`, `pid.c` and `mixer.c` are pure math with no HAL, and must stay that way:
-`tests/test_firmware_math.py` compiles them with the host C compiler and checks the C
-estimator against its Python twin and the PID/mixer signs. Change `attitude.c` and
-`droneviz/attitude.py` together. Host estimators are registered in `ESTIMATORS`, and
+`tests/test_firmware_math.py` compiles them with the host C compiler and runs each C
+estimator sample for sample against its Python twin (a synthetic flight with acceleration
+bursts, mag dropouts and a ±180° yaw crossing, plus the real `data/telemetry/IMU_SPI_run`),
+and checks the PID/mixer signs. Change `attitude.c` and `droneviz/attitude.py` together: a new
+`ESTIMATORS` entry fails that test until `CEstimator` there maps it to a C port. Host
+estimators are registered in `ESTIMATORS`, and
 `tests/test_attitude.py` pins every one's sign convention. No simulator.
 
 ### The seam between the two halves
@@ -103,13 +108,16 @@ estimator against its Python twin and the PID/mixer signs. Change `attitude.c` a
 One CSV line per sample on USART1 at **460800 baud**:
 
 ```
-I,<t_us>,<ax>,<ay>,<az>,<gx>,<gy>,<gz>,<mx>,<my>,<mz>,<flags>,<exec_us>\n
+I,<t_us>,<roll>,<pitch>,<yaw>,<u_roll>,<u_pitch>,<u_yaw>,<ax>,<ay>,<az>,<gx>,<gy>,<gz>,<mx>,<my>,<mz>,<flags>,<exec_us>\n
 ```
 
+roll/pitch/yaw are the firmware's attitude estimate (deg) and `u_*` its PID outputs (torque
+commands into the mixer, 0 while idled); the host gets them as `ImuSample.control`. Then
 m/s², deg/s, µT; `t_us` from the free-running TIM5 counter. `exec_us` is the **previous**
 iteration's busy time (wake-up to end of its telemetry call; a line can't time its own
-formatting), measured in `main.c`. `parse_line` also accepts legacy 12-field lines
-(`exec_us` = None) so old logs replay. This format and the `TLM_FLAG_*`
+formatting), measured in `main.c`. `parse_line` also accepts older 13-field lines
+(no control block, `control` = None) and 12-field lines (`exec_us` = None too) so old logs
+replay. This format and the `TLM_FLAG_*`
 bits are defined **twice** — `Core/Src/telemetry.c` + `Core/Inc/imu.h` in C, and
 `droneviz/telemetry.py` in Python. `tests/test_wire_contract.py` reads the actual firmware
 source and fails if they drift, including whether the C frame buffer still fits a worst-case
@@ -160,13 +168,18 @@ so always compare with signed differences: `(int32_t)(a - b)`.
 and is all-or-nothing (a truncated frame corrupts the host's parse). Call `Telemetry_Service()`
 regularly. Check `Telemetry_Dropped()` after raising the loop rate.
 
-**Motor outputs drive LEDs for now.** `motors.c` puts standard ESC PWM (1000–2000 µs pulse,
-400 Hz, 1 µs resolution) on TIM3, the same signal the ESCs will get. LEDs on those pins sit
-at 40% duty at zero throttle, not off; that is the ESC idle pulse, not a bug. There is no
-arming or failsafe yet. With `BENCH_LED_OUTPUT 1` in `main.c` (the current setting, and it
-prints a compiler warning every build) the mixer drives the pins at `BENCH_THROTTLE` (0.5)
-from boot, so tilting the board visibly brightens the low-side LEDs. **That would spin real
-motors at boot**: set it to 0 before connecting ESCs, and add arming + failsafe to replace it.
+**Motor outputs drive LEDs for now.** `motors.c` drives TIM3 at 400 Hz, 1 µs resolution, in
+one of two scalings picked at `Motors_Init`: `MOTOR_SIGNAL_ESC` (standard 1000–2000 µs pulse,
+so an LED glows 40% at zero throttle: the ESC idle pulse, not a bug) or `MOTOR_SIGNAL_LED`
+(0–100% duty through a 2.2 gamma curve, so brightness looks linear in throttle; dark at zero). There is no arming or failsafe yet. With `BENCH_LED_OUTPUT 1` in
+`main.c` (the current setting, and it prints a compiler warning every build) the pins use the
+LED scaling and the mixer drives them at `BENCH_THROTTLE` (0.5) from boot, so tilting the
+board visibly brightens the low-side LEDs. It also swaps in bench gains: no integral on
+roll/pitch and no yaw loop, because on a desk the integrals just wind up on sensor offsets and
+stay pinned, and the yaw loop lights diagonal pairs when the board is twisted. **That would
+still spin real motors**: level, 0.5 throttle is 22% duty (550 µs, below an ESC's range), but
+tilting raises a side past 1000 µs, up to a solid-high pin at full. Set it to 0 before
+connecting ESCs, and add arming + failsafe to replace it.
 
 ## Hardware map
 

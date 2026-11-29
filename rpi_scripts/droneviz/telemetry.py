@@ -2,11 +2,18 @@
 
 The STM32 emits one line per sample over UART:
 
-    I,<t_us>,<ax>,<ay>,<az>,<gx>,<gy>,<gz>,<mx>,<my>,<mz>,<flags>,<exec_us>
+    I,<t_us>,<roll>,<pitch>,<yaw>,<u_roll>,<u_pitch>,<u_yaw>,
+      <ax>,<ay>,<az>,<gx>,<gy>,<gz>,<mx>,<my>,<mz>,<flags>,<exec_us>
+
+(one line on the wire). roll/pitch/yaw are the firmware's own attitude
+estimate in degrees and u_* its PID outputs (torque commands into the mixer,
+0 while the controller is idled); they arrive as `ImuSample.control`.
 
 `exec_us` is how long the firmware's previous loop iteration was busy, in
-microseconds: the loop's CPU budget, to compare against its period. Lines
-recorded before it existed have 12 fields and still parse, with exec_us None.
+microseconds: the loop's CPU budget, to compare against its period.
+
+Older logs still parse: 13 fields (no control block, control None) and 12
+fields (no exec_us either, exec_us None).
 
 Units are the sensor's natural ones, already scaled on the MCU:
 
@@ -48,7 +55,9 @@ FLAG_NAMES = {
 }
 
 FRAME_PREFIX = "I"
-FRAME_FIELDS = 13  # prefix + timestamp + 9 axes + flags + exec_us
+CONTROL_FIELDS = 6  # roll, pitch, yaw, u_roll, u_pitch, u_yaw
+FRAME_FIELDS = 19  # prefix + timestamp + control + 9 axes + flags + exec_us
+EXEC_FRAME_FIELDS = 13  # recorded before the control block was added
 LEGACY_FRAME_FIELDS = 12  # recorded before exec_us was added
 
 
@@ -67,6 +76,18 @@ def describe_flags(flags: int) -> str:
 
 
 @dataclass(frozen=True)
+class ControlState:
+    """What the firmware's control loop computed for one sample."""
+
+    roll_deg: float
+    pitch_deg: float
+    yaw_deg: float  # 0 while the magnetometer has no reading
+    u_roll: float  # PID outputs: torque commands into the mixer
+    u_pitch: float
+    u_yaw: float
+
+
+@dataclass(frozen=True)
 class ImuSample:
     """One synchronized 9-axis reading."""
 
@@ -82,6 +103,7 @@ class ImuSample:
     mz: float
     flags: int = 0
     exec_us: Optional[int] = None  # previous loop iteration's busy time; None in old logs
+    control: Optional[ControlState] = None  # firmware attitude + PID; None in old logs
 
     @property
     def accel(self) -> np.ndarray:
@@ -110,8 +132,15 @@ def format_line(sample: ImuSample) -> str:
     Used by record_log.py and by the tests; keeps one definition of the format
     rather than letting the writer and the parser drift apart.
     """
+    c = sample.control
+    control = "" if c is None else (
+        f"{c.roll_deg:.2f},{c.pitch_deg:.2f},{c.yaw_deg:.2f},"
+        f"{c.u_roll:.4f},{c.u_pitch:.4f},{c.u_yaw:.4f},"
+    )
+    if c is not None and sample.exec_us is None:
+        raise ValueError("the wire format has no frame with control but without exec_us")
     return (
-        f"{FRAME_PREFIX},{int(round(sample.t * 1e6))},"
+        f"{FRAME_PREFIX},{int(round(sample.t * 1e6))},{control}"
         f"{sample.ax:.4f},{sample.ay:.4f},{sample.az:.4f},"
         f"{sample.gx:.4f},{sample.gy:.4f},{sample.gz:.4f},"
         f"{sample.mx:.3f},{sample.my:.3f},{sample.mz:.3f},"
@@ -132,14 +161,18 @@ def parse_line(line: str) -> Optional[ImuSample]:
         return None
 
     parts = line.split(",")
-    if len(parts) not in (FRAME_FIELDS, LEGACY_FRAME_FIELDS):
+    if len(parts) not in (FRAME_FIELDS, EXEC_FRAME_FIELDS, LEGACY_FRAME_FIELDS):
         return None
 
     try:
         t_us = int(parts[1])
+        control = None
+        if len(parts) == FRAME_FIELDS:
+            control = ControlState(*(float(p) for p in parts[2:2 + CONTROL_FIELDS]))
+            parts = parts[:2] + parts[2 + CONTROL_FIELDS:]  # now shaped like the 13-field frame
         values = [float(p) for p in parts[2:11]]
         flags = int(parts[11])
-        exec_us = int(parts[12]) if len(parts) == FRAME_FIELDS else None
+        exec_us = int(parts[12]) if len(parts) == EXEC_FRAME_FIELDS else None
     except ValueError:
         return None
     if not 0 <= t_us <= 0xFFFFFFFF:
@@ -147,5 +180,5 @@ def parse_line(line: str) -> Optional[ImuSample]:
     if exec_us is not None and not 0 <= exec_us <= 0xFFFFFFFF:
         return None
 
-    return ImuSample(t_us / 1e6, *values, flags=flags, exec_us=exec_us)
+    return ImuSample(t_us / 1e6, *values, flags=flags, exec_us=exec_us, control=control)
 

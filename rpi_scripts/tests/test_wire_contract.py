@@ -65,15 +65,17 @@ def test_a_line_the_firmware_would_emit_parses_here():
     py_fmt = fmt.replace("%lu", "%d").replace("%u", "%d")
 
     t_us = 1234567
+    control = [-12.34, 5.67, 179.99, -0.1234, 0.0567, -0.015]
     values = [0.5, -1.25, 9.8067, 10.0, -20.5, 0.25, 12.3, -45.6, 7.89]
     flags = telemetry.FLAG_MAG_STALE
     exec_us = 812
 
-    line = py_fmt % (t_us, *values, flags, exec_us)
+    line = py_fmt % (t_us, *control, *values, flags, exec_us)
     sample = telemetry.parse_line(line)
 
     assert sample is not None, f"host could not parse firmware output: {line!r}"
     assert sample.t == pytest.approx(t_us / 1e6)
+    assert sample.control == telemetry.ControlState(*control)
     assert list(sample.accel) == pytest.approx(values[0:3])
     assert list(sample.gyro_dps) == pytest.approx(values[3:6])
     assert list(sample.mag) == pytest.approx(values[6:9])
@@ -95,6 +97,8 @@ def test_firmware_buffer_is_large_enough_for_a_worst_case_frame():
     py_fmt = firmware_format().replace("%lu", "%d").replace("%u", "%d")
     worst = py_fmt % (
         4294967295,
+        -180.0, -180.0, -180.0,             # attitude, deg
+        -9.9999, -9.9999, -9.9999,          # PID outputs; out_limit keeps them far below
         -78.4532, -78.4532, -78.4532,      # +-8 g in m/s^2
         -1000.0, -1000.0, -1000.0,          # +-1000 deg/s
         -4912.0, -4912.0, -4912.0,          # AK8963 full scale, uT
@@ -113,6 +117,7 @@ def test_wire_format_roundtrip():
         t=1.234567, ax=0.5, ay=-1.25, az=9.81,
         gx=10.0, gy=-20.5, gz=0.25,
         mx=12.3, my=-45.6, mz=7.89, flags=telemetry.FLAG_MAG_STALE, exec_us=812,
+        control=telemetry.ControlState(-12.34, 5.67, -90.5, -0.1234, 0.0567, -0.015),
     )
     parsed = telemetry.parse_line(telemetry.format_line(original))
     assert parsed is not None
@@ -122,6 +127,7 @@ def test_wire_format_roundtrip():
     assert parsed.mag == pytest.approx(original.mag)
     assert parsed.flags == original.flags
     assert parsed.exec_us == original.exec_us
+    assert parsed.control == original.control
 
 
 def test_legacy_12_field_lines_still_parse():
@@ -130,6 +136,23 @@ def test_legacy_12_field_lines_still_parse():
     assert sample is not None
     assert sample.exec_us is None
     assert telemetry.format_line(sample).count(",") == telemetry.LEGACY_FRAME_FIELDS - 1
+
+
+def test_13_field_lines_without_control_still_parse():
+    """Logs recorded before the control block existed must keep replaying."""
+    line = "I,1000,0.0000,0.0000,9.8000,0.0000,0.0000,0.0000,0.000,0.000,0.000,0,640"
+    sample = telemetry.parse_line(line)
+    assert sample is not None
+    assert sample.exec_us == 640 and sample.control is None
+    assert telemetry.format_line(sample) == line
+
+
+def test_control_block_is_not_mistaken_for_imu_axes():
+    sample = telemetry.parse_line("I,1000,30,-20,90,0.1,-0.2,0.05,1,2,9.8,4,5,6,7,8,9,2,640")
+    assert sample.control == telemetry.ControlState(30, -20, 90, 0.1, -0.2, 0.05)
+    assert list(sample.accel) == [1, 2, 9.8]
+    assert list(sample.mag) == [7, 8, 9]
+    assert sample.flags == 2 and sample.exec_us == 640
 
 
 def test_log_replay_keeps_exec_us(tmp_path):
@@ -148,7 +171,9 @@ def test_log_replay_keeps_exec_us(tmp_path):
         "I,123",                              # truncated
         "I,123,1,2,3,4,5,6,7,8,9",            # missing flags
         "I,123,1,2,3,4,5,6,7,8,9,0,extra",    # bad exec_us
-        "I,123,1,2,3,4,5,6,7,8,9,0,5,6",      # too many fields
+        "I,123,1,2,3,4,5,6,7,8,9,0,5,6",      # between formats
+        "I,1,2,3,4,5,6,7,8,9,1,2,3,4,5,6,7,0,5,6",  # one past the full frame
+        "I,1,x,3,4,5,6,7,8,9,1,2,3,4,5,6,7,0,5",    # bad control value
         "I,123,1,2,3,4,5,6,7,8,9,0,-5",       # negative exec_us
         "I,abc,1,2,3,4,5,6,7,8,9,0",          # bad timestamp
         "ACCELEROMETER: X: 0, Y: 0, Z: 9",    # legacy format

@@ -15,11 +15,15 @@
  *
  *  Wire format, one line per sample:
  *
- *      I,<t_us>,<ax>,<ay>,<az>,<gx>,<gy>,<gz>,<mx>,<my>,<mz>,<flags>,<exec_us>\n
+ *      I,<t_us>,<roll>,<pitch>,<yaw>,<u_roll>,<u_pitch>,<u_yaw>,
+ *        <ax>,<ay>,<az>,<gx>,<gy>,<gz>,<mx>,<my>,<mz>,<flags>,<exec_us>\n
  *
- *  exec_us is how long the previous loop iteration was busy, in microseconds.
+ *  (one line on the wire; wrapped here). roll/pitch/yaw are the on-board
+ *  estimate in degrees; u_* are the PID outputs (torque commands, as fed to
+ *  the mixer), 0 while the controller is idled. exec_us is how long the
+ *  previous loop iteration was busy, in microseconds.
  *
- *  Units are m/s^2, deg/s and uT. Parsed by rpi_scripts/droneviz/telemetry.py,
+ *  Other units are m/s^2, deg/s and uT. Parsed by rpi_scripts/droneviz/telemetry.py,
  *  which must be kept in step with any change here.
  *
  *  Hand-written. This module owns USART1 outright: PA9/PA10, the baud rate,
@@ -51,11 +55,23 @@ uint8_t Telemetry_Write(const uint8_t *data, uint16_t len);
 /* Queue a NUL-terminated string. */
 uint8_t Telemetry_Print(const char *text);
 
-/* Format and queue one IMU sample. `extra_flags` is OR-ed with the driver's
- * own flags, which is how the loop reports its own overruns. `exec_us` is the
- * previous iteration's busy time, passed through to the host as-is. */
-uint8_t Telemetry_SendImu(uint32_t t_us, const MPU9250_Data *imu, uint8_t extra_flags,
-                          uint32_t exec_us);
+/* What the control loop computed this iteration: the attitude estimate in
+ * degrees and the PID outputs. */
+typedef struct {
+	float roll_deg;
+	float pitch_deg;
+	float yaw_deg;
+	float u_roll;
+	float u_pitch;
+	float u_yaw;
+} TelemetryControl;
+
+/* Format and queue one sample. `ctl` may be NULL, which sends zeros.
+ * `extra_flags` is OR-ed with the driver's own flags, which is how the loop
+ * reports its own overruns. `exec_us` is the previous iteration's busy time,
+ * passed through to the host as-is. */
+uint8_t Telemetry_SendImu(uint32_t t_us, const TelemetryControl *ctl,
+                          const MPU9250_Data *imu, uint8_t extra_flags, uint32_t exec_us);
 
 /* Start the next DMA transfer if one is pending and the link is idle. Call
  * from the main loop; it is cheap and returns at once when there is nothing to

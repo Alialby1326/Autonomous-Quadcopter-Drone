@@ -297,6 +297,11 @@ class Viewer:
         text = [f"{n:<{width}}  roll {math.degrees(a.roll):7.2f}°  pitch {math.degrees(a.pitch):7.2f}°"
                 + (f"  yaw {math.degrees(a.yaw):7.2f}°" if a.yaw is not None else "")
                 for n, a in zip(self.names, self.current)]
+        c = s.control
+        if c is not None:
+            text.append(f"{'firmware':<{width}}  roll {c.roll_deg:7.2f}°  pitch {c.pitch_deg:7.2f}°"
+                        f"  yaw {c.yaw_deg:7.2f}°   pid r {c.u_roll:+.3f} p {c.u_pitch:+.3f}"
+                        f" y {c.u_yaw:+.3f}")
         text.append(f"{rate:6.1f} Hz on-device   n={self.sample_count}   flags: {describe_flags(s.flags)}"
                     + (f"   exec {s.exec_us} us" if s.exec_us is not None else "")
                     + ("   PAUSED (space to resume)" if self.paused else ""))

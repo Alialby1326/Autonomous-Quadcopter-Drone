@@ -41,9 +41,12 @@
  * BENCH TEST ONLY. When 1, the mixer output drives the motor pins at a fixed
  * BENCH_THROTTLE from boot, so the LEDs standing in for the motors show the
  * controller's corrections as brightness: tilt the board and the low side
- * brightens. There is no arming and no failsafe. With ESCs and propellers
- * attached this spins the motors up as soon as the board boots, so set it to
- * 0 before wiring ESCs; arming has to replace it.
+ * brightens. The pins use MOTOR_SIGNAL_LED, so zero throttle is dark (an idled
+ * controller turns the LEDs off) and brightness is gamma-corrected. It also
+ * switches the gains to bench gains, below. There is no arming and no
+ * failsafe. With ESCs and propellers attached this spins the motors up as
+ * soon as the board boots, so set it to 0 before wiring ESCs; arming has to
+ * replace it.
  */
 #define BENCH_LED_OUTPUT  1
 #define BENCH_THROTTLE    0.5f
@@ -59,16 +62,42 @@
  * (deg/s in) rather than a heading, because the magnetometer isn't calibrated
  * yet and a heading hold would chase its errors.
  */
-static Pid pid_roll  = { .kp = 0.01f,  .ki = 0.005f, .kd = 0.0015f, .i_limit = 0.10f, .out_limit = 0.30f };
-static Pid pid_pitch = { .kp = 0.01f,  .ki = 0.005f, .kd = 0.0015f, .i_limit = 0.10f, .out_limit = 0.30f };
-static Pid pid_yaw   = { .kp = 0.003f, .ki = 0.001f, .kd = 0.0f,    .i_limit = 0.05f, .out_limit = 0.15f };
+#if BENCH_LED_OUTPUT
+/*
+ * Bench gains: no integral and no yaw. On a desk nothing responds to a
+ * correction, so an integral just winds up on the sensor offsets until it
+ * hits its limit and stays there (a 4 deg lean pinned roll's), and the
+ * yaw-rate loop lights a diagonal pair whenever the board is twisted by hand.
+ * With P + D alone the LEDs show the current tilt and nothing else: all four
+ * equal when level, front/rear or left/right split when tilted.
+ */
+#define RP_KI   0.0f
+#define YAW_KP  0.0f
+#define YAW_KI  0.0f
+#else
+#define RP_KI   0.005f
+#define YAW_KP  0.003f
+#define YAW_KI  0.001f
+#endif
+
+static Pid pid_roll  = { .kp = 0.01f,  .ki = RP_KI,  .kd = 0.0015f, .i_limit = 0.10f, .out_limit = 0.30f };
+static Pid pid_pitch = { .kp = 0.01f,  .ki = RP_KI,  .kd = 0.0015f, .i_limit = 0.10f, .out_limit = 0.30f };
+static Pid pid_yaw   = { .kp = YAW_KP, .ki = YAW_KI, .kd = 0.0f,    .i_limit = 0.05f, .out_limit = 0.15f };
+
+/*
+ * The flying estimator. tau_s is the gyro/accelerometer crossover: shorter
+ * trusts the accelerometer sooner (noisier, fooled by vibration), longer
+ * leans on the gyro (smoother, drifts further before being corrected). 0.5 s
+ * matches the host's "complementary 0.5s", so a log can be checked against it.
+ */
+static AttitudeComplementary estimator = { .tau_s = 0.5f };
 
 /* Private macro -------------------------------------------------------------*/
 
 /* Private variables ---------------------------------------------------------*/
 
 MPU9250_Data imu;
-Attitude attitude;
+Attitude attitude;              /* last estimate; held through an IMU error */
 float motor_out[MIXER_MOTORS];  /* last mixer output, for the debugger */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -121,12 +150,16 @@ int main(void)
   }
 
   Telemetry_Print("# drone_code boot\n");
-  Telemetry_Print("# I,t_us,ax,ay,az,gx,gy,gz,mx,my,mz,flags,exec_us  (m/s^2, deg/s, uT, us)\n");
+#if BENCH_LED_OUTPUT
+  Telemetry_Print("# BENCH_LED_OUTPUT: LED signal, no integral, no yaw -- never connect ESCs\n");
+#endif
+  Telemetry_Print("# I,t_us,roll,pitch,yaw,u_roll,u_pitch,u_yaw,ax,ay,az,gx,gy,gz,mx,my,mz,flags,exec_us"
+                  "  (deg, torque cmd, m/s^2, deg/s, uT, us)\n");
 
   /* LEDs stand in for the ESCs on these pins until the motors are wired.
    * A failure leaves the outputs silent rather than halting, so the IMU
    * stream still runs and says why. */
-  if (Motors_Init() != HAL_OK)
+  if (Motors_Init(BENCH_LED_OUTPUT ? MOTOR_SIGNAL_LED : MOTOR_SIGNAL_ESC) != HAL_OK)
   {
     Telemetry_Print("# motors error: TIM3 init failed; outputs off\n");
   }
@@ -202,12 +235,15 @@ int main(void)
       float dt = (float)(now_us - last_us) * 1e-6f;
       last_us = now_us;
 
-      Attitude_AccelTiltMagYaw(imu.ax, imu.ay, imu.az, imu.mx, imu.my, imu.mz, &attitude);
+      TelemetryControl ctl = {0};
 
       if (!control_ok || (imu.flags & TLM_FLAG_IMU_ERROR))
       {
           /* No trustworthy sensor data: idle the outputs and let the
-           * integrals start from zero once it comes back. */
+           * integrals start from zero once it comes back. The estimator
+           * restarts too, from the accelerometer, rather than integrating
+           * stale gyro readings across the gap. */
+          Attitude_ComplementaryReset(&estimator);
           Pid_Reset(&pid_roll);
           Pid_Reset(&pid_pitch);
           Pid_Reset(&pid_yaw);
@@ -215,14 +251,21 @@ int main(void)
       }
       else
       {
+          const AttitudeSensors sensors = {
+              .ax = imu.ax, .ay = imu.ay, .az = imu.az,
+              .gx = imu.gx, .gy = imu.gy, .gz = imu.gz,
+              .mx = imu.mx, .my = imu.my, .mz = imu.mz,
+          };
+          Attitude_ComplementaryUpdate(&estimator, &sensors, dt, &attitude);
+
           /* Setpoints are level and no rotation until there is an uplink.
            * The gyro feeds the D term directly: gx is the roll rate and gy
            * the pitch rate (exactly so near level). */
-          float u_roll  = Pid_Update(&pid_roll,  0.0f, attitude.roll_deg,  imu.gx, dt);
-          float u_pitch = Pid_Update(&pid_pitch, 0.0f, attitude.pitch_deg, imu.gy, dt);
-          float u_yaw   = Pid_Update(&pid_yaw,   0.0f, imu.gz, 0.0f, dt);
+          ctl.u_roll  = Pid_Update(&pid_roll,  0.0f, attitude.roll_deg,  imu.gx, dt);
+          ctl.u_pitch = Pid_Update(&pid_pitch, 0.0f, attitude.pitch_deg, imu.gy, dt);
+          ctl.u_yaw   = Pid_Update(&pid_yaw,   0.0f, imu.gz, 0.0f, dt);
 
-          Mixer_QuadX(BENCH_THROTTLE, u_roll, u_pitch, u_yaw, motor_out);
+          Mixer_QuadX(BENCH_THROTTLE, ctl.u_roll, ctl.u_pitch, ctl.u_yaw, motor_out);
 #if BENCH_LED_OUTPUT
           for (int i = 0; i < MIXER_MOTORS; i++)
           {
@@ -231,9 +274,13 @@ int main(void)
 #endif
       }
 
+      ctl.roll_deg = attitude.roll_deg;
+      ctl.pitch_deg = attitude.pitch_deg;
+      ctl.yaw_deg = attitude.yaw_deg;  /* 0 until the mag has given a reading */
+
       /* The write is a memcpy into a ring buffer drained by DMA; the float
        * formatting before it is the part exec_us is there to measure. */
-      Telemetry_SendImu(now_us, &imu, loop_flags, exec_us);
+      Telemetry_SendImu(now_us, &ctl, &imu, loop_flags, exec_us);
       Telemetry_Service();
 
       exec_us = Timebase_Micros() - now_us;
