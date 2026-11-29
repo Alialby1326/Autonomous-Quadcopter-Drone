@@ -18,8 +18,11 @@
 #include "main.h"
 
 /* Private includes ----------------------------------------------------------*/
+#include "attitude.h"
 #include "imu.h"
+#include "mixer.h"
 #include "motors.h"
+#include "pid.h"
 #include "telemetry.h"
 #include "timebase.h"
 
@@ -34,11 +37,39 @@
 #define LOOP_RATE_HZ    100u
 #define LOOP_PERIOD_US  (1000000u / LOOP_RATE_HZ)
 
+/*
+ * BENCH TEST ONLY. When 1, the mixer output drives the motor pins at a fixed
+ * BENCH_THROTTLE from boot, so the LEDs standing in for the motors show the
+ * controller's corrections as brightness: tilt the board and the low side
+ * brightens. There is no arming and no failsafe. With ESCs and propellers
+ * attached this spins the motors up as soon as the board boots, so set it to
+ * 0 before wiring ESCs; arming has to replace it.
+ */
+#define BENCH_LED_OUTPUT  1
+#define BENCH_THROTTLE    0.5f
+
+#if BENCH_LED_OUTPUT
+#warning "BENCH_LED_OUTPUT: motor pins driven at bench throttle with no arming -- LEDs only, never ESCs"
+#endif
+
+/*
+ * Starting gains, not tuned: they need a real frame to tune against. Roll and
+ * pitch hold level (degrees in, torque command out: 0.01 = 10 deg of error
+ * gives 0.1); the D term damps with the gyro rate. Yaw holds zero turn rate
+ * (deg/s in) rather than a heading, because the magnetometer isn't calibrated
+ * yet and a heading hold would chase its errors.
+ */
+static Pid pid_roll  = { .kp = 0.01f,  .ki = 0.005f, .kd = 0.0015f, .i_limit = 0.10f, .out_limit = 0.30f };
+static Pid pid_pitch = { .kp = 0.01f,  .ki = 0.005f, .kd = 0.0015f, .i_limit = 0.10f, .out_limit = 0.30f };
+static Pid pid_yaw   = { .kp = 0.003f, .ki = 0.001f, .kd = 0.0f,    .i_limit = 0.05f, .out_limit = 0.15f };
+
 /* Private macro -------------------------------------------------------------*/
 
 /* Private variables ---------------------------------------------------------*/
 
 MPU9250_Data imu;
+Attitude attitude;
+float motor_out[MIXER_MOTORS];  /* last mixer output, for the debugger */
 
 /* Private function prototypes -----------------------------------------------*/
 void SystemClock_Config(void);
@@ -103,8 +134,10 @@ int main(void)
   IMU_Status imu_status = IMU_Init(&imu);
   report_imu_status(imu_status);
 
-  /* A missing magnetometer leaves accel and gyro working, so still calibrate. */
-  if (imu_status == IMU_OK || imu_status == IMU_ERR_MAG_WHOAMI)
+  /* A missing magnetometer leaves accel and gyro working, so still calibrate
+   * -- and still control, since roll, pitch and yaw rate don't need it. */
+  uint8_t control_ok = (imu_status == IMU_OK || imu_status == IMU_ERR_MAG_WHOAMI);
+  if (control_ok)
   {
     Telemetry_Print("# calibrating gyro, hold still\n");
     Telemetry_Service();
@@ -134,6 +167,7 @@ int main(void)
    * time it takes to format and queue itself. Compare it with
    * LOOP_PERIOD_US to see how much headroom the loop has. */
   uint32_t exec_us = 0u;
+  uint32_t last_us = Timebase_Micros();
 
   while (1)
   {
@@ -162,6 +196,40 @@ int main(void)
       }
 
       IMU_ReadAll(&imu);
+
+      /* dt from the real timestamps, not the nominal period: it is what the
+       * PID's integral needs, and it stays right after an overrun. */
+      float dt = (float)(now_us - last_us) * 1e-6f;
+      last_us = now_us;
+
+      Attitude_AccelTiltMagYaw(imu.ax, imu.ay, imu.az, imu.mx, imu.my, imu.mz, &attitude);
+
+      if (!control_ok || (imu.flags & TLM_FLAG_IMU_ERROR))
+      {
+          /* No trustworthy sensor data: idle the outputs and let the
+           * integrals start from zero once it comes back. */
+          Pid_Reset(&pid_roll);
+          Pid_Reset(&pid_pitch);
+          Pid_Reset(&pid_yaw);
+          Motors_StopAll();
+      }
+      else
+      {
+          /* Setpoints are level and no rotation until there is an uplink.
+           * The gyro feeds the D term directly: gx is the roll rate and gy
+           * the pitch rate (exactly so near level). */
+          float u_roll  = Pid_Update(&pid_roll,  0.0f, attitude.roll_deg,  imu.gx, dt);
+          float u_pitch = Pid_Update(&pid_pitch, 0.0f, attitude.pitch_deg, imu.gy, dt);
+          float u_yaw   = Pid_Update(&pid_yaw,   0.0f, imu.gz, 0.0f, dt);
+
+          Mixer_QuadX(BENCH_THROTTLE, u_roll, u_pitch, u_yaw, motor_out);
+#if BENCH_LED_OUTPUT
+          for (int i = 0; i < MIXER_MOTORS; i++)
+          {
+              Motors_SetThrottle((Motor)i, motor_out[i]);
+          }
+#endif
+      }
 
       /* The write is a memcpy into a ring buffer drained by DMA; the float
        * formatting before it is the part exec_us is there to measure. */

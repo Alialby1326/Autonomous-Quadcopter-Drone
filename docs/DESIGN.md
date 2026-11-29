@@ -36,8 +36,8 @@ subgraph group_fw["STM32F401 Firmware · 84 MHz · the only flight-critical path
   subgraph group_loop["100 Hz control loop · main.c"]
     direction TB
     node_flight_loop["Scheduler<br/>signed-diff timing, overrun flag"]
-    node_est_c["Attitude estimator"]
-    node_pid["PID + motor mixer"]
+    node_est_c["Attitude estimator<br/>accel tilt + mag yaw<br/>[attitude.c]"]
+    node_pid["PID: roll/pitch level, yaw rate 0<br/>quad-X mixer<br/>[pid.c, mixer.c]"]
   end
 
   node_timebase["µs Timebase · TIM5 1 MHz<br/>[timebase.c]"]
@@ -74,7 +74,7 @@ subgraph group_hw["Board Hardware"]
   node_stlink["ST-Link V2<br/>SWD · PA13 / PA14"]
 end
 
-node_test_wire["test_wire_contract.py<br/>C ↔ Python drift check"]
+node_test_wire["test_wire_contract.py · test_firmware_math.py<br/>C ↔ Python drift checks"]
 node_flash["Flash · cmake --build build --target flash<br/>STM32_Programmer_CLI.exe on Windows<br/>write · verify · reset [CMakeLists.txt]"]
 
 %% ───────────────────────── The seam ─────────────────────────
@@ -99,6 +99,7 @@ node_setpoints -.->|"USART1 RX (no uplink yet)"| node_flight_loop
 %% ─── Contract check ───
 node_test_wire -.->|"compares"| node_codec
 node_test_wire -.->|"reads source"| node_telemetry
+node_test_wire -.->|"compiles on host"| node_est_c
 
 %% ─── Flashing (Windows owns the ST-Link; no usbipd) ───
 node_flash -->|"USB"| node_stlink
@@ -115,11 +116,12 @@ node_uart --> node_link
 node_flight_loop -->|"Motors_Init at boot<br/>(idle 1000 µs)"| node_motors
 node_motors --> node_leds
 
-%% ─── Planned closed loop ───
-node_flight_loop -.-> node_est_c
-node_est_c -.->|"roll / pitch / yaw"| node_pid
-node_pid -.->|"Motors_SetThrottle"| node_motors
-node_motors -.->|"signal"| node_escs
+%% ─── Closed loop (bench: no arming yet, BENCH_LED_OUTPUT) ───
+node_flight_loop -->|"accel · mag"| node_est_c
+node_est_c -->|"roll / pitch (deg)"| node_pid
+node_flight_loop -->|"gyro: D term, yaw rate"| node_pid
+node_pid -->|"Motors_SetThrottle<br/>at bench throttle"| node_motors
+node_motors -.->|"signal, once armed"| node_escs
 
 %% ─── Host data path ───
 node_link -->|"serial"| node_recorder
@@ -140,10 +142,10 @@ classDef toneIndigo fill:#e0e7ff,stroke:#4f46e5,stroke-width:1.5px,color:#312e81
 classDef toneTeal fill:#ccfbf1,stroke:#0f766e,stroke-width:1.5px,color:#134e4a
 classDef planned fill:#f8fafc,stroke:#64748b,stroke-width:1.5px,stroke-dasharray:5 4,color:#475569
 
-class node_flight_loop,node_timebase,node_imu_driver,node_spi,node_motors,node_telemetry,node_uart toneBlue
+class node_flight_loop,node_est_c,node_pid,node_timebase,node_imu_driver,node_spi,node_motors,node_telemetry,node_uart toneBlue
 class node_recorder,node_logfile,node_src_serial,node_src_log,node_codec,node_visualizer,node_flash toneAmber
 class node_test_wire toneTeal
 class node_link toneRose
 class node_mpu,node_leds,node_stlink,node_operator toneIndigo
-class node_est_c,node_pid,node_escs,node_nav_cv,node_setpoints planned
+class node_escs,node_nav_cv,node_setpoints planned
 ```

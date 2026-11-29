@@ -121,6 +121,9 @@ in `data/telemetry/`, then `data/timing/`.
 - `tests/test_attitude.py` — pins every estimator's roll/pitch sign convention
 - `tests/test_wire_contract.py` — fails if the C and Python copies of the
   wire format drift apart
+- `tests/test_firmware_math.py` — compiles the firmware's estimator, PID and
+  mixer (`attitude.c`, `pid.c`, `mixer.c`) on the host and checks them against
+  the Python estimator and the frame's sign conventions
 
 ## Frames
 
@@ -129,6 +132,8 @@ the accelerometer reads ≈ (0, 0, +9.81). The AK8963 magnetometer's die is bond
 in rotated relative to the accel/gyro, so the driver remaps it
 (`mag X → accel Y`, `mag Y → accel X`, `mag Z → −accel Z`) — everything
 downstream sees one consistent frame.
+
+## Roadmap
 
 ### Phase 1: Control and Firmware testing
 The STM32 Blackpill is being used to run control logic for the IMU. Once this is tested, the PID controller should be written, and the Raspberry Pi must be ready to handle commands and communicate them to the STM32 via UART.

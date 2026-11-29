@@ -162,10 +162,77 @@ class Smoothed:
         return self.state
 
 
+def wrap_pi(angle: float) -> float:
+    """Wrap to (-pi, pi], so 179 deg and -179 deg are 2 deg apart, not 358."""
+    return math.atan2(math.sin(angle), math.cos(angle))
+
+
+G_MS2 = 9.80665
+ACCEL_TRUST_BAND = 0.15  # |a|/g within 1 +- this: the accelerometer is measuring gravity
+
+
+class Complementary:
+    """Gyro for fast motion, accelerometer and magnetometer for the long run.
+
+    Each step integrates the gyro's body rates into the Euler angles, then
+    pulls them a little toward the AccelTilt_MagYaw reading. The gyro is
+    smooth and immediate but drifts; the accelerometer and magnetometer don't
+    drift but are noisy and get fooled by vibration and acceleration. tau_s
+    sets the crossover: over spans shorter than tau_s the gyro dominates,
+    over longer ones the references do.
+
+    Two guards:
+    - while |a| is outside 1 +- ACCEL_TRUST_BAND g the board is accelerating,
+      so the accelerometer isn't measuring tilt; roll and pitch coast on the
+      gyro alone (and so does yaw, whose tilt compensation needs them).
+    - yaw is blended through the shortest way round, so crossing +-180 deg
+      doesn't swing the estimate through 0.
+    """
+
+    def __init__(self, tau_s: float = 0.5):
+        self.tau_s = tau_s
+        self.reference = AccelTilt_MagYaw()
+        self.state: Optional[Attitude] = None
+
+    def reset(self) -> None:
+        self.state = None
+
+    def update(self, s: ImuSample, dt: float) -> Attitude:
+        ref = self.reference.update(s, dt)
+        if self.state is None or dt <= 0:
+            self.state = ref
+            return self.state
+
+        roll, pitch = self.state.roll, self.state.pitch
+        yaw = self.state.yaw if self.state.yaw is not None else 0.0
+
+        # Body rates -> Z-Y-X Euler angle rates (rad/s). Singular at pitch
+        # +-90 deg, which the 85 deg clamp on the reference keeps us away from.
+        p, q, r = (math.radians(v) for v in (s.gx, s.gy, s.gz))
+        sr, cr = math.sin(roll), math.cos(roll)
+        cp, tp = math.cos(pitch), math.tan(pitch)
+        roll += (p + sr * tp * q + cr * tp * r) * dt
+        pitch += (cr * q - sr * r) * dt
+        yaw += ((sr * q + cr * r) / cp) * dt
+
+        a = dt / (self.tau_s + dt)  # weight given to the reference this step
+        a_norm = math.sqrt(s.ax * s.ax + s.ay * s.ay + s.az * s.az) / G_MS2
+        if abs(a_norm - 1.0) <= ACCEL_TRUST_BAND:
+            roll += a * (ref.roll - roll)
+            pitch += a * (ref.pitch - pitch)
+            if ref.yaw is not None:
+                yaw += a * wrap_pi(ref.yaw - yaw)
+
+        have_yaw = self.state.yaw is not None or ref.yaw is not None
+        self.state = Attitude(roll, pitch, wrap_pi(yaw) if have_yaw else None)
+        return self.state
+
+
 # Display name -> factory. Insertion order sets the plot colors, and the first
 # entry is the one drawn solid in the 3D view.
 ESTIMATORS: dict[str, Callable[[], object]] = {
     "accel": AccelTilt,
     "accel lpf 0.1s": lambda: Smoothed(AccelTilt(), tau_s=0.1),
     "accel + mag yaw": AccelTilt_MagYaw,
+    "complementary 0.5s": Complementary,
 }

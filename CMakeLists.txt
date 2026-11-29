@@ -36,6 +36,9 @@ add_executable(${PROJECT_NAME}.elf
     Core/Src/telemetry.c
     Core/Src/timebase.c
     Core/Src/motors.c
+    Core/Src/attitude.c
+    Core/Src/pid.c
+    Core/Src/mixer.c
     Core/Src/stm32f4xx_hal_msp.c
     Core/Src/stm32f4xx_it.c
     Core/Src/syscalls.c

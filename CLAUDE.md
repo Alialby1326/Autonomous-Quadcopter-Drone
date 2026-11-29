@@ -85,11 +85,18 @@ CV) so the aircraft stays controllable if the Pi hangs or is absent.
 adds, removes or moves a peripheral, pin, DMA stream, module or data path, update the diagram
 in the same change, and mark what's implemented as solid and what's planned as dashed.
 
-Neither the attitude estimator nor the PID exists yet. The PID comes first; filter work
-waits until there is a controller to feed and hardware data to check it against. The host
-tools record the raw stream and compare host-side attitude estimators on it
-(`droneviz/attitude.py`, registered in `ESTIMATORS`); `tests/test_attitude.py` pins every
-estimator's sign convention. No simulator.
+The loop in `main.c` runs a basic version of all of it: `attitude.c` (accel tilt + mag yaw,
+the C port of `AccelTilt_MagYaw`; no gyro fusion yet) → `pid.c` (roll/pitch hold level with
+the gyro as the D term; yaw holds zero *rate*, not a heading, since the mag is uncalibrated)
+→ `mixer.c` (quad-X; motor numbering and prop spin directions are defined in `mixer.h`) →
+`motors.c`. Gains are untuned placeholders. The intended estimator upgrade is the
+complementary filter prototyped host-side as `Complementary` in `droneviz/attitude.py`.
+
+`attitude.c`, `pid.c` and `mixer.c` are pure math with no HAL, and must stay that way:
+`tests/test_firmware_math.py` compiles them with the host C compiler and checks the C
+estimator against its Python twin and the PID/mixer signs. Change `attitude.c` and
+`droneviz/attitude.py` together. Host estimators are registered in `ESTIMATORS`, and
+`tests/test_attitude.py` pins every one's sign convention. No simulator.
 
 ### The seam between the two halves
 
@@ -156,8 +163,10 @@ regularly. Check `Telemetry_Dropped()` after raising the loop rate.
 **Motor outputs drive LEDs for now.** `motors.c` puts standard ESC PWM (1000–2000 µs pulse,
 400 Hz, 1 µs resolution) on TIM3, the same signal the ESCs will get. LEDs on those pins sit
 at 40% duty at zero throttle, not off; that is the ESC idle pulse, not a bug. There is no
-arming or failsafe yet: outputs start at `MOTOR_PULSE_MIN_US` as soon as `Motors_Init()`
-runs. Add that before connecting ESCs with propellers on.
+arming or failsafe yet. With `BENCH_LED_OUTPUT 1` in `main.c` (the current setting, and it
+prints a compiler warning every build) the mixer drives the pins at `BENCH_THROTTLE` (0.5)
+from boot, so tilting the board visibly brightens the low-side LEDs. **That would spin real
+motors at boot**: set it to 0 before connecting ESCs, and add arming + failsafe to replace it.
 
 ## Hardware map
 

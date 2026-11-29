@@ -114,3 +114,61 @@ def test_log_replay_splices_resets_and_corrupt_stamps(tmp_path):
     # The garbled stamp is dropped by parse_line; the reset becomes one
     # typical 10 ms step. Before, replay slept ~11.6 h at the garbled line.
     assert np.diff(times) == pytest.approx([0.01, 0.01, 0.01, 0.01, 0.02, 0.01])
+
+
+# -- complementary filter ------------------------------------------------------
+
+def _with(sample: ImuSample, **changes) -> ImuSample:
+    import dataclasses
+    return dataclasses.replace(sample, **changes)
+
+
+def test_complementary_follows_the_gyro_while_accelerating():
+    # 2 g on the accelerometer: outside the trust band, so only the gyro counts.
+    from droneviz.attitude import Complementary
+    est = Complementary()
+    level = at_rest_facing(0, 0, 0)
+    est.update(level, 0.01)
+    shaking = _with(level, ax=0.0, ay=0.0, az=2 * G, gx=90.0)  # rolling right at 90 deg/s
+    for _ in range(10):
+        att = est.update(shaking, 0.01)
+    assert math.degrees(att.roll) == pytest.approx(9.0, abs=0.01)  # 0.1 s * 90 deg/s
+
+
+def test_complementary_corrects_drift_toward_the_accelerometer():
+    from droneviz.attitude import Complementary
+    est = Complementary(tau_s=0.5)
+    est.update(at_rest_facing(0, 0, 0), 0.01)
+    est.state = Attitude(math.radians(20), 0.0, 0.0)  # gyro has drifted 20 deg
+    still = at_rest_facing(0, 0, 0)
+    for _ in range(50):  # one time constant
+        att = est.update(still, 0.01)
+    assert math.degrees(att.roll) == pytest.approx(20 * math.exp(-1), abs=0.5)
+    for _ in range(450):  # five time constants in total
+        att = est.update(still, 0.01)
+    assert abs(math.degrees(att.roll)) < 0.2
+
+
+def test_complementary_smooths_accelerometer_noise():
+    import random
+    from droneviz.attitude import AccelTilt, Complementary
+    rng = random.Random(1)
+    comp, raw = Complementary(), AccelTilt()
+    base = at_rest_facing(10, 0, 0)
+    comp_err, raw_err = [], []
+    for _ in range(500):
+        noisy = _with(base, ax=base.ax + rng.gauss(0, 0.5), ay=base.ay + rng.gauss(0, 0.5))
+        comp_err.append(math.degrees(comp.update(noisy, 0.01).roll) - 10)
+        raw_err.append(math.degrees(raw.update(noisy, 0.01).roll) - 10)
+    rms = lambda xs: math.sqrt(sum(x * x for x in xs[100:]) / len(xs[100:]))
+    assert rms(comp_err) < rms(raw_err) / 5
+
+
+def test_complementary_yaw_takes_the_short_way_across_180():
+    from droneviz.attitude import Complementary
+    est = Complementary(tau_s=0.5)
+    est.update(at_rest_facing(0, 0, 179), 0.01)
+    for _ in range(300):
+        att = est.update(at_rest_facing(0, 0, -179), 0.01)
+        assert abs(math.degrees(att.yaw)) > 170  # never swings back through 0
+    assert math.degrees(att.yaw) == pytest.approx(-179, abs=0.1)
