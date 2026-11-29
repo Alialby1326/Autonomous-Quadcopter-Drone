@@ -15,7 +15,9 @@
  *
  *  Wire format, one line per sample:
  *
- *      I,<t_us>,<ax>,<ay>,<az>,<gx>,<gy>,<gz>,<mx>,<my>,<mz>,<flags>\n
+ *      I,<t_us>,<ax>,<ay>,<az>,<gx>,<gy>,<gz>,<mx>,<my>,<mz>,<flags>,<exec_us>\n
+ *
+ *  exec_us is how long the previous loop iteration was busy, in microseconds.
  *
  *  Units are m/s^2, deg/s and uT. Parsed by rpi_scripts/droneviz/telemetry.py,
  *  which must be kept in step with any change here.
@@ -50,8 +52,10 @@ uint8_t Telemetry_Write(const uint8_t *data, uint16_t len);
 uint8_t Telemetry_Print(const char *text);
 
 /* Format and queue one IMU sample. `extra_flags` is OR-ed with the driver's
- * own flags, which is how the loop reports its own overruns. */
-uint8_t Telemetry_SendImu(uint32_t t_us, const MPU9250_Data *imu, uint8_t extra_flags);
+ * own flags, which is how the loop reports its own overruns. `exec_us` is the
+ * previous iteration's busy time, passed through to the host as-is. */
+uint8_t Telemetry_SendImu(uint32_t t_us, const MPU9250_Data *imu, uint8_t extra_flags,
+                          uint32_t exec_us);
 
 /* Start the next DMA transfer if one is pending and the link is idle. Call
  * from the main loop; it is cheap and returns at once when there is nothing to

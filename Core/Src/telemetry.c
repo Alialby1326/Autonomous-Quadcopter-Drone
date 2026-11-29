@@ -167,7 +167,8 @@ uint8_t Telemetry_Print(const char *text)
 	return Telemetry_Write((const uint8_t *)text, (uint16_t)strlen(text));
 }
 
-uint8_t Telemetry_SendImu(uint32_t t_us, const MPU9250_Data *imu, uint8_t extra_flags)
+uint8_t Telemetry_SendImu(uint32_t t_us, const MPU9250_Data *imu, uint8_t extra_flags,
+                          uint32_t exec_us)
 {
 	char line[160];
 	int n;
@@ -177,12 +178,13 @@ uint8_t Telemetry_SendImu(uint32_t t_us, const MPU9250_Data *imu, uint8_t extra_
 	}
 
 	n = snprintf(line, sizeof(line),
-	             "I,%lu,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.3f,%.3f,%.3f,%u\n",
+	             "I,%lu,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.3f,%.3f,%.3f,%u,%lu\n",
 	             (unsigned long)t_us,
 	             (double)imu->ax, (double)imu->ay, (double)imu->az,
 	             (double)imu->gx, (double)imu->gy, (double)imu->gz,
 	             (double)imu->mx, (double)imu->my, (double)imu->mz,
-	             (unsigned int)(imu->flags | extra_flags));
+	             (unsigned int)(imu->flags | extra_flags),
+	             (unsigned long)exec_us);
 
 	if (n <= 0 || n >= (int)sizeof(line)) {
 		return 0u;

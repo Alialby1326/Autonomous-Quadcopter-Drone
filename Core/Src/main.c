@@ -90,7 +90,7 @@ int main(void)
   }
 
   Telemetry_Print("# drone_code boot\n");
-  Telemetry_Print("# I,t_us,ax,ay,az,gx,gy,gz,mx,my,mz,flags  (m/s^2, deg/s, uT)\n");
+  Telemetry_Print("# I,t_us,ax,ay,az,gx,gy,gz,mx,my,mz,flags,exec_us  (m/s^2, deg/s, uT, us)\n");
 
   /* LEDs stand in for the ESCs on these pins until the motors are wired.
    * A failure leaves the outputs silent rather than halting, so the IMU
@@ -129,6 +129,12 @@ int main(void)
    * across the counter's 32-bit wrap (about every 71 minutes). */
   uint32_t next_us = Timebase_Micros() + LOOP_PERIOD_US;
 
+  /* How long the previous iteration was busy, from waking up to its last
+   * telemetry call. Sent one line late because a line can't contain the
+   * time it takes to format and queue itself. Compare it with
+   * LOOP_PERIOD_US to see how much headroom the loop has. */
+  uint32_t exec_us = 0u;
+
   while (1)
   {
       uint32_t now_us = Timebase_Micros();
@@ -157,11 +163,12 @@ int main(void)
 
       IMU_ReadAll(&imu);
 
-      /* Every sample goes out, not every tenth: the write is a memcpy into a
-       * ring buffer and DMA does the rest, so this no longer costs the loop
-       * anything measurable. */
-      Telemetry_SendImu(now_us, &imu, loop_flags);
+      /* The write is a memcpy into a ring buffer drained by DMA; the float
+       * formatting before it is the part exec_us is there to measure. */
+      Telemetry_SendImu(now_us, &imu, loop_flags, exec_us);
       Telemetry_Service();
+
+      exec_us = Timebase_Micros() - now_us;
   }
 }
 

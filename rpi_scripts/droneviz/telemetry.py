@@ -2,7 +2,11 @@
 
 The STM32 emits one line per sample over UART:
 
-    I,<t_us>,<ax>,<ay>,<az>,<gx>,<gy>,<gz>,<mx>,<my>,<mz>,<flags>
+    I,<t_us>,<ax>,<ay>,<az>,<gx>,<gy>,<gz>,<mx>,<my>,<mz>,<flags>,<exec_us>
+
+`exec_us` is how long the firmware's previous loop iteration was busy, in
+microseconds: the loop's CPU budget, to compare against its period. Lines
+recorded before it existed have 12 fields and still parse, with exec_us None.
 
 Units are the sensor's natural ones, already scaled on the MCU:
 
@@ -44,7 +48,8 @@ FLAG_NAMES = {
 }
 
 FRAME_PREFIX = "I"
-FRAME_FIELDS = 12  # prefix + timestamp + 9 axes + flags
+FRAME_FIELDS = 13  # prefix + timestamp + 9 axes + flags + exec_us
+LEGACY_FRAME_FIELDS = 12  # recorded before exec_us was added
 
 
 def describe_flags(flags: int) -> str:
@@ -76,6 +81,7 @@ class ImuSample:
     my: float
     mz: float
     flags: int = 0
+    exec_us: Optional[int] = None  # previous loop iteration's busy time; None in old logs
 
     @property
     def accel(self) -> np.ndarray:
@@ -110,6 +116,7 @@ def format_line(sample: ImuSample) -> str:
         f"{sample.gx:.4f},{sample.gy:.4f},{sample.gz:.4f},"
         f"{sample.mx:.3f},{sample.my:.3f},{sample.mz:.3f},"
         f"{sample.flags}"
+        + ("" if sample.exec_us is None else f",{sample.exec_us}")
     )
 
 
@@ -125,17 +132,20 @@ def parse_line(line: str) -> Optional[ImuSample]:
         return None
 
     parts = line.split(",")
-    if len(parts) != FRAME_FIELDS:
+    if len(parts) not in (FRAME_FIELDS, LEGACY_FRAME_FIELDS):
         return None
 
     try:
         t_us = int(parts[1])
         values = [float(p) for p in parts[2:11]]
         flags = int(parts[11])
+        exec_us = int(parts[12]) if len(parts) == FRAME_FIELDS else None
     except ValueError:
         return None
     if not 0 <= t_us <= 0xFFFFFFFF:
         return None  # TIM5 is 32-bit; anything else was corrupted on the wire
+    if exec_us is not None and not 0 <= exec_us <= 0xFFFFFFFF:
+        return None
 
-    return ImuSample(t_us / 1e6, *values, flags=flags)
+    return ImuSample(t_us / 1e6, *values, flags=flags, exec_us=exec_us)
 

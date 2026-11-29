@@ -7,6 +7,7 @@ differ by one command-line flag.
 
 from __future__ import annotations
 
+import dataclasses
 import sys
 import time
 from typing import Iterator
@@ -74,13 +75,7 @@ def iter_log(
                 delay = wall_start + elapsed / speed - time.monotonic()
                 if delay > 0:
                     time.sleep(delay)
-            yield ImuSample(
-                t=t_offset + elapsed,
-                ax=sample.ax, ay=sample.ay, az=sample.az,
-                gx=sample.gx, gy=sample.gy, gz=sample.gz,
-                mx=sample.mx, my=sample.my, mz=sample.mz,
-                flags=sample.flags,
-            )
+            yield dataclasses.replace(sample, t=t_offset + elapsed)
         if not loop:
             return
         t_offset += times[-1]

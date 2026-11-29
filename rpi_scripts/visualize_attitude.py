@@ -2,8 +2,11 @@
 """Live attitude from the IMU stream, for comparing estimators side by side.
 
     python3 visualize_attitude.py --port /dev/ttyUSB0          # live
-    python3 visualize_attitude.py --log flight.log --loop      # replay a capture
-    python3 visualize_attitude.py --log flight.log --estimators accel
+    python3 visualize_attitude.py --log IMU_SPI_run --loop     # replay a capture
+    python3 visualize_attitude.py --log IMU_SPI_run --estimators accel
+
+--log takes a path, or just a file name to look up in data/telemetry/ and then
+data/timing/, which is where record_log.py saves.
 
 Every estimator in `droneviz.attitude.ESTIMATORS` sees the same samples. The
 3D view draws the first one solid and the rest as ghosts; the strips on the
@@ -40,6 +43,7 @@ import matplotlib.pyplot as plt
 from matplotlib.animation import FuncAnimation
 
 from droneviz.attitude import ESTIMATORS, Attitude, rotation_matrix
+from droneviz.paths import TELEMETRY_DIR, TIMING_DIR, find_log
 from droneviz.sources import iter_log, iter_serial
 from droneviz.telemetry import FLAG_IMU_ERROR, describe_flags
 
@@ -294,6 +298,7 @@ class Viewer:
                 + (f"  yaw {math.degrees(a.yaw):7.2f}°" if a.yaw is not None else "")
                 for n, a in zip(self.names, self.current)]
         text.append(f"{rate:6.1f} Hz on-device   n={self.sample_count}   flags: {describe_flags(s.flags)}"
+                    + (f"   exec {s.exec_us} us" if s.exec_us is not None else "")
                     + ("   PAUSED (space to resume)" if self.paused else ""))
         self.hud.set_text("\n".join(text))
 
@@ -308,7 +313,7 @@ def main() -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     source = p.add_mutually_exclusive_group(required=True)
     source.add_argument("--port", help="serial port the board is on, e.g. /dev/ttyUSB0")
-    source.add_argument("--log", help="recording from record_log.py to replay")
+    source.add_argument("--log", help="recording to replay: a path, or a name in data/telemetry/ or data/timing/")
     p.add_argument("--baud", type=int, default=460800)
     p.add_argument("--loop", action="store_true", help="restart the log when it ends")
     p.add_argument("--speed", type=float, default=1.0, help="log replay speed multiplier")
@@ -321,7 +326,10 @@ def main() -> int:
     if args.port:
         samples = iter_serial(args.port, args.baud)
     else:
-        samples = iter_log(args.log, loop=args.loop, speed=args.speed)
+        log = find_log(args.log)
+        if not log.is_file():
+            p.error(f"no such log: {args.log} (looked in {TELEMETRY_DIR} and {TIMING_DIR})")
+        samples = iter_log(str(log), loop=args.loop, speed=args.speed)
 
     viewer = Viewer(samples, args.estimators, args.window)
     print("keys: space pause | c clear | q quit")

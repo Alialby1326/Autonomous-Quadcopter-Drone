@@ -67,8 +67,9 @@ def test_a_line_the_firmware_would_emit_parses_here():
     t_us = 1234567
     values = [0.5, -1.25, 9.8067, 10.0, -20.5, 0.25, 12.3, -45.6, 7.89]
     flags = telemetry.FLAG_MAG_STALE
+    exec_us = 812
 
-    line = py_fmt % (t_us, *values, flags)
+    line = py_fmt % (t_us, *values, flags, exec_us)
     sample = telemetry.parse_line(line)
 
     assert sample is not None, f"host could not parse firmware output: {line!r}"
@@ -77,6 +78,7 @@ def test_a_line_the_firmware_would_emit_parses_here():
     assert list(sample.gyro_dps) == pytest.approx(values[3:6])
     assert list(sample.mag) == pytest.approx(values[6:9])
     assert sample.flags == flags
+    assert sample.exec_us == exec_us
 
 
 def test_firmware_buffer_is_large_enough_for_a_worst_case_frame():
@@ -97,6 +99,7 @@ def test_firmware_buffer_is_large_enough_for_a_worst_case_frame():
         -1000.0, -1000.0, -1000.0,          # +-1000 deg/s
         -4912.0, -4912.0, -4912.0,          # AK8963 full scale, uT
         255,
+        4294967295,                         # exec_us, full 32 bits
     )
     needed = len(worst) + 1 + 1  # newline + NUL
     assert size >= needed, f"line[{size}] is too small; worst case needs {needed}"
@@ -109,7 +112,7 @@ def test_wire_format_roundtrip():
     original = telemetry.ImuSample(
         t=1.234567, ax=0.5, ay=-1.25, az=9.81,
         gx=10.0, gy=-20.5, gz=0.25,
-        mx=12.3, my=-45.6, mz=7.89, flags=telemetry.FLAG_MAG_STALE,
+        mx=12.3, my=-45.6, mz=7.89, flags=telemetry.FLAG_MAG_STALE, exec_us=812,
     )
     parsed = telemetry.parse_line(telemetry.format_line(original))
     assert parsed is not None
@@ -118,6 +121,23 @@ def test_wire_format_roundtrip():
     assert parsed.gyro_dps == pytest.approx(original.gyro_dps)
     assert parsed.mag == pytest.approx(original.mag)
     assert parsed.flags == original.flags
+    assert parsed.exec_us == original.exec_us
+
+
+def test_legacy_12_field_lines_still_parse():
+    """Logs recorded before exec_us existed must keep replaying."""
+    sample = telemetry.parse_line("I,877178004,-0.0862,0.6632,9.1195,0.0298,-0.1234,1.9721,-17.449,-13.447,-43.186,0")
+    assert sample is not None
+    assert sample.exec_us is None
+    assert telemetry.format_line(sample).count(",") == telemetry.LEGACY_FRAME_FIELDS - 1
+
+
+def test_log_replay_keeps_exec_us(tmp_path):
+    from droneviz.sources import iter_log
+
+    log = tmp_path / "x.log"
+    log.write_text("I,1000,0,0,9.8,0,0,0,0,0,0,0,640\nI,11000,0,0,9.8,0,0,0,0,0,0,0,655\n")
+    assert [s.exec_us for s in iter_log(str(log), realtime=False)] == [640, 655]
 
 
 @pytest.mark.parametrize(
@@ -127,7 +147,9 @@ def test_wire_format_roundtrip():
         "hello",
         "I,123",                              # truncated
         "I,123,1,2,3,4,5,6,7,8,9",            # missing flags
-        "I,123,1,2,3,4,5,6,7,8,9,0,extra",    # too many fields
+        "I,123,1,2,3,4,5,6,7,8,9,0,extra",    # bad exec_us
+        "I,123,1,2,3,4,5,6,7,8,9,0,5,6",      # too many fields
+        "I,123,1,2,3,4,5,6,7,8,9,0,-5",       # negative exec_us
         "I,abc,1,2,3,4,5,6,7,8,9,0",          # bad timestamp
         "ACCELEROMETER: X: 0, Y: 0, Z: 9",    # legacy format
         "\x00\xff garbage",                   # baud mismatch
@@ -147,3 +169,13 @@ def test_timestamp_outside_32_bit_counter_is_rejected():
     # A real corrupt line from imu.log: an 11-digit stamp TIM5 can't produce.
     assert telemetry.parse_line("I,42478747815,0.7302,0.3448,9.1506,-7.3225,32.9741,18.4180,-12.592,-21.516,-48.216,0") is None
     assert telemetry.parse_line("I,4294967295,0,0,9.8,0,0,0,0,0,0,0") is not None
+
+
+def test_exec_report_uses_median_period_and_skips_unmeasured():
+    from record_log import exec_report
+
+    # 10 ms loop, one 30 ms gap from a dropped line, first exec_us not measured.
+    lines = exec_report([0, 600, 700, 800, 900], [0.01, 0.01, 0.03, 0.01])
+    assert lines[0] == "loop busy time (exec_us): mean 750 us, p99 900 us, max 900 us"
+    assert "10000 us period" in lines[1] and "9100 us headroom" in lines[1]
+    assert exec_report([], []) == []

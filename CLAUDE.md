@@ -17,7 +17,7 @@ cmake -B build -DCMAKE_TOOLCHAIN_FILE=cmake/arm-none-eabi-toolchain.cmake
 cmake --build build
 ```
 
-Needs `gcc-arm-none-eabi cmake ninja-build`. Prints flash/RAM usage and emits `.hex`/`.bin`
+Needs `gcc-arm-none-eabi cmake make`. Prints flash/RAM usage and emits `.hex`/`.bin`
 after each build.
 
 ```sh
@@ -46,12 +46,18 @@ python3 -m venv .venv && ./.venv/bin/pip install -r requirements.txt
 ./.venv/bin/python -m pytest                      # all tests
 ./.venv/bin/python -m pytest tests/test_wire_contract.py::test_flag_definitions_match  # one test
 
-./.venv/bin/python record_log.py --port /dev/ttyUSB0 --output flight.log
+./.venv/bin/python record_log.py --port /dev/ttyUSB0 --output flight.log   # -> data/telemetry/flight.log
+./.venv/bin/python record_log.py --port /dev/ttyUSB0 --timing --seconds 10 # -> data/timing/capture_<time>.log
 ./.venv/bin/python record_log.py --port /dev/ttyUSB0 --monitor          # print lines, save nothing
 ./.venv/bin/python record_log.py --port /dev/ttyUSB0 --monitor 250      # ≤1 sample line per 250 ms
 ./.venv/bin/python visualize_attitude.py --port /dev/ttyUSB0          # live attitude
-./.venv/bin/python visualize_attitude.py --log flight.log --loop      # replay a capture
+./.venv/bin/python visualize_attitude.py --log flight.log --loop      # bare name: looked up in data/
 ```
+
+Recordings live at the repo root, in `data/telemetry/` (IMU captures) and `data/timing/`
+(loop-timing runs), anchored by `droneviz/paths.py` so the tools behave the same from any
+working directory. A bare `--output` name lands in the folder; a path with a directory is
+used as given; no `--output` means a timestamped name.
 
 Tests are pure host code — no toolchain, no board. `pytest.ini` sets `pythonpath = .`, so
 pytest must run from `rpi_scripts/`.
@@ -90,10 +96,13 @@ estimator's sign convention. No simulator.
 One CSV line per sample on USART1 at **460800 baud**:
 
 ```
-I,<t_us>,<ax>,<ay>,<az>,<gx>,<gy>,<gz>,<mx>,<my>,<mz>,<flags>\n
+I,<t_us>,<ax>,<ay>,<az>,<gx>,<gy>,<gz>,<mx>,<my>,<mz>,<flags>,<exec_us>\n
 ```
 
-m/s², deg/s, µT; `t_us` from the free-running TIM5 counter. This format and the `TLM_FLAG_*`
+m/s², deg/s, µT; `t_us` from the free-running TIM5 counter. `exec_us` is the **previous**
+iteration's busy time (wake-up to end of its telemetry call; a line can't time its own
+formatting), measured in `main.c`. `parse_line` also accepts legacy 12-field lines
+(`exec_us` = None) so old logs replay. This format and the `TLM_FLAG_*`
 bits are defined **twice** — `Core/Src/telemetry.c` + `Core/Inc/imu.h` in C, and
 `droneviz/telemetry.py` in Python. `tests/test_wire_contract.py` reads the actual firmware
 source and fails if they drift, including whether the C frame buffer still fits a worst-case

@@ -54,7 +54,7 @@ subgraph group_host["Host / Raspberry Pi · rpi_scripts/ (outside the flight loo
 
   node_codec["Wire format<br/>parse_line · format_line · ImuSample<br/>drops malformed / torn lines<br/>[telemetry.py]"]
   node_recorder["Log recorder<br/>--monitor [MS]: print only, no file<br/>[record_log.py]"]
-  node_logfile[("flight.log<br/>wire format, verbatim")]
+  node_logfile[("data/telemetry/ · data/timing/<br/>wire format, verbatim<br/>[droneviz/paths.py]")]
 
   subgraph group_sources["Sample sources → Iterator[ImuSample] · droneviz/sources.py"]
     direction TB
@@ -78,7 +78,7 @@ node_test_wire["test_wire_contract.py<br/>C ↔ Python drift check"]
 node_flash["Flash · cmake --build build --target flash<br/>STM32_Programmer_CLI.exe on Windows<br/>write · verify · reset [CMakeLists.txt]"]
 
 %% ───────────────────────── The seam ─────────────────────────
-node_link{{"USART1 → CP210x USB-UART · 460800 baud<br/>I,t_us,ax,ay,az,gx,gy,gz,mx,my,mz,flags<br/>m/s² · deg/s · µT<br/>WSL: usbipd attach (can drop bytes)"}}
+node_link{{"USART1 → CP210x USB-UART · 460800 baud<br/>I,t_us,ax,ay,az,gx,gy,gz,mx,my,mz,flags,exec_us<br/>m/s² · deg/s · µT<br/>WSL: usbipd attach (can drop bytes)"}}
 
 %% ─── Layout-only (invisible) links ───
 node_recorder ~~~ node_src_serial

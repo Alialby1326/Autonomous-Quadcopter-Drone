@@ -31,27 +31,51 @@ what is still planned — is in [docs/DESIGN.md](docs/DESIGN.md).
 command-line build:
 
 ```sh
-sudo apt install gcc-arm-none-eabi cmake ninja-build
+sudo apt install gcc-arm-none-eabi cmake make
 cmake -B build -DCMAKE_TOOLCHAIN_FILE=cmake/arm-none-eabi-toolchain.cmake
 cmake --build build
 ```
 
-The linker needs `-u _printf_float`; newlib-nano omits float support from
-`printf` otherwise and every `%f` in the telemetry silently prints nothing. It
-is set in both `CMakeLists.txt` and `.cproject`, and the two must stay in step.
+### Flashing
+
+```sh
+cmake --build build --target flash
+```
+
+Rebuilds if anything changed, then writes `build/drone_code.elf` over SWD with an
+ST-Link, verifies it, and resets the board. Wire the ST-Link to the Blackpill's
+4-pin debug header: SWDIO → DIO (PA13), SWCLK → CLK (PA14), GND → GND.
+
+The Blackpill can be flashed over its own USB-C port using the
+STM32's built-in DFU bootloader. Hold BOOT0, tap NRST, release BOOT0, then:
+
+```sh
+cmake -B build -DFLASH_PORT=usb1
+cmake --build build --target flash
+```
+
+The flash target uses STM32CubeProgrammer's command-line tool. It finds it
+automatically, from a standalone CubeProgrammer install or the copy bundled with
+STM32CubeIDE, and the configure step prints which one it picked. To use another,
+configure with `-DSTM32_PROGRAMMER_CLI=/path/to/STM32_Programmer_CLI`. Under WSL it
+runs the Windows `.exe`, so the ST-Link stays on Windows and needs no USB
+passthrough.
 
 ## Telemetry
 
 The firmware emits one line per sample on USART1 at **460800 baud**:
 
 ```
-I,<t_us>,<ax>,<ay>,<az>,<gx>,<gy>,<gz>,<mx>,<my>,<mz>,<flags>
+I,<t_us>,<ax>,<ay>,<az>,<gx>,<gy>,<gz>,<mx>,<my>,<mz>,<flags>,<exec_us>
 ```
 
 Units are m/s², deg/s and µT; `t_us` is microseconds from the free-running TIM5
 counter. `flags` reports health — IMU bus (SPI) failure, stale or saturated magnetometer,
 loop overrun, uncalibrated gyro — so a frozen sensor is visible in the stream
-instead of looking like steady level flight.
+instead of looking like steady level flight. `exec_us` is how long the previous
+loop iteration was busy, in microseconds; compare it with the loop period (10 ms
+at 100 Hz) to see how much headroom is left. `record_log.py` prints its mean,
+p99 and max when it stops. Older 12-field recordings still parse.
 
 Writes go into a ring buffer drained by DMA, so the control loop never blocks on
 the UART and every sample is transmitted rather than every tenth.
@@ -65,11 +89,12 @@ pip install -r requirements.txt
 
 ```sh
 # record the board, then watch it live or replay the capture
-python record_log.py --port /dev/ttyUSB0 --output flight.log
+python record_log.py --port /dev/ttyUSB0 --output flight.log      # -> data/telemetry/flight.log
+python record_log.py --port /dev/ttyUSB0 --timing --seconds 10    # -> data/timing/capture_<time>.log
 python record_log.py --port /dev/ttyUSB0 --monitor     # just watch: every line, incl. "#" status messages
 python record_log.py --port /dev/ttyUSB0 --monitor 250 # same, at most one sample line per 250 ms
 python visualize_attitude.py --port /dev/ttyUSB0
-python visualize_attitude.py --log flight.log --loop
+python visualize_attitude.py --log flight.log --loop   # a bare name is looked up in data/
 
 python -m pytest tests/
 ```
@@ -79,8 +104,19 @@ same samples and draws them side by side: a 3D quadcopter, roll and pitch over
 time, and |a|/g to show when the accelerometer is seeing more than gravity.
 It is a host-side bench for comparing estimator math, not the flight estimator.
 
+Recordings live in `data/` at the repo root, whatever directory the tools are run from:
+
+- `data/telemetry/` — IMU captures; `record_log.py` saves here by default
+- `data/timing/` — loop-timing runs, saved with `record_log.py --timing`
+
+`--output` takes a bare file name (saved into that folder) or a path with a
+directory (used as given); without it the name is timestamped, so captures are
+never overwritten. `visualize_attitude.py --log` accepts a bare name and looks
+in `data/telemetry/`, then `data/timing/`.
+
 - `droneviz/telemetry.py` — wire format and `ImuSample`
 - `droneviz/sources.py` — serial / log, one sample stream
+- `droneviz/paths.py` — where recordings are saved and found
 - `droneviz/attitude.py` — attitude estimators under comparison
 - `tests/test_attitude.py` — pins every estimator's roll/pitch sign convention
 - `tests/test_wire_contract.py` — fails if the C and Python copies of the
@@ -105,7 +141,7 @@ The STM32 Blackpill is being used to run control logic for the IMU. Once this is
 - [x] Non-blocking DMA telemetry, one line per sample, microsecond timestamps
 - [x] Python scripts to record and plot the raw IMU stream
 - [ ] Hard-iron / soft-iron magnetometer calibration (redo after the PCB exists)
-- [ ] Confirm the IMU stream on hardware with `record_log.py` (magnetometer still reads zero)
+- [x] Confirm the IMU stream on hardware with `record_log.py` 
 - [ ] Write PID controller on STM32
 - [ ] Attitude estimation on the STM32 w/ configurable estimators
 - [x] Four synchronized ESC-PWM channels on TIM3 (PA6/PA7/PB0/PB1), LEDs standing in for motors
