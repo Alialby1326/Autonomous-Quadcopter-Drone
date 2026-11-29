@@ -26,3 +26,5 @@ __pycache__/
 Thumbs.db
 
 .env
+
+docs/DESIGN_SIMPLE.md
