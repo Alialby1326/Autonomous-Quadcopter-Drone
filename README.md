@@ -5,7 +5,7 @@
 The goal is to build an autonomous quadcopter drone fusing multiple sensors and implementing computer vision for autonomy in the future.
 Custom Quadcopter Drone Project:
 - STM32F401CC "Blackpill" as the microcontroller
-- Raspberry Pi to handle commands from Bluetooth (controller tbd), high-level navigation, and computer vision in the future.
+- Raspberry Pi to handle high-level navigation, and potentially computer vision in the future.
 - Custom PCB to be made to integrate sensors and distribute power
   #### Sensors: IMU: MPU9250, Barometer: BMP280, GPS: GT-U7
 
